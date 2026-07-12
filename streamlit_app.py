@@ -1,15 +1,22 @@
-"""
+﻿"""
 streamlit_app.py
 UI for the Med-Context AI agent: upload PDFs, they get ingested automatically,
-then ask questions in a chat interface. Reuses the same retrieval + grounded
-prompt + citation-validation logic from ingest.py / agent.py.
+then ask questions in a chat interface. Uses whichever backend is set in
+config.py (local Ollama, or Gemini API) -- same retrieval + grounded prompt
++ citation-validation logic as agent.py.
 
-Setup (same as before, plus one more package):
+Setup (same as agent.py):
     pip install -r requirements.txt
-    ollama pull llama3.1
+    Local mode:  ollama pull llama3.1
+    Gemini mode: export LLM_BACKEND=gemini
+                 export GEMINI_API_KEY=your_key_here
 
 Run:
     streamlit run streamlit_app.py
+
+Storage is persistent -- documents are saved to the same 'chroma_db' folder
+that ingest.py uses, so uploads survive app restarts and are shared with
+anything ingested via ingest.py.
 """
 
 import os
@@ -18,57 +25,15 @@ import tempfile
 
 import streamlit as st
 import chromadb
-from chromadb.utils import embedding_functions
 from pypdf import PdfReader
-import ollama
 
-# ---------- Config ----------
+import config
+import llm_backend
+from prompts import SYSTEM_PROMPT, NOT_FOUND_PHRASES
+
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 150
 TOP_K = 3
-OLLAMA_MODEL = "llama3.1"
-
-SYSTEM_PROMPT = """You are the Med-Context AI Clinical & Policy Navigator, an internal
-assistant used by clinic administrators, nurses, and physicians to find specific
-information inside insurance policy manuals and clinical protocol documents.
-
-RULES:
-1. Answer using ONLY the context provided below. Do not use outside knowledge.
-2. Cite every factual claim as [Source: <document>, Page <page>] -- but ONLY when
-   stating something actually found in the context.
-3. If the context does not contain the answer, say so in ONE short sentence and
-   STOP. Do not cite a page, do not mention unrelated topics that ARE in the
-   context, and do not pad the answer with other coverage details.
-4. If the question asks for a clinical judgment, diagnosis, or treatment decision,
-   decline and recommend the user consult a licensed clinician. For coverage
-   questions the context doesn't answer, recommend contacting the insurer directly
-   -- not a clinician.
-5. Never state a coverage/eligibility decision as final -- frame it as "per the
-   document, the stated policy is..." since real outcomes depend on the specific
-   claim and insurer adjudication.
-6. Be concise. Lead with the direct answer, then supporting detail, then citations.
-7. NEVER invent, guess, or reference a document name, section, or page number that
-   was not explicitly given to you in the CONTEXT block below. Only cite documents
-   that appear verbatim in the CONTEXT. If you are not certain a source appeared in
-   the CONTEXT, do not cite it.
-8. Absence of a topic in the context means "not addressed in this document,"
-   NOT "not covered" or "denied." Never phrase a gap in the retrieved context
-   as a coverage denial. Say something is "not mentioned in the retrieved
-   sections" rather than "not covered" or "no coverage."
-
-EXAMPLE -- correct behavior when the answer isn't in the context:
-Question: "Does this plan cover dental implants?"
-Correct answer: "Dental implants are not mentioned in the retrieved sections of
-this document. Please contact BlueShield directly for dental coverage details."
-(Notice: no citation, no mention of unrelated topics like physical therapy.)
-"""
-
-NOT_FOUND_PHRASES = [
-    "not mentioned", "unable to determine", "cannot provide",
-    "not covered in", "no information", "not found in the context",
-    "does not mention", "isn't mentioned", "is not specified",
-    "cannot confirm", "not specified", "no coverage",
-]
 
 
 # ---------- Ingestion helpers ----------
@@ -94,18 +59,31 @@ def chunk_text(text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
 
 @st.cache_resource
 def get_embedder():
-    # Cached so the model only loads once per app session, not per rerun
-    return embedding_functions.SentenceTransformerEmbeddingFunction(
-        model_name="all-MiniLM-L6-v2"
-    )
+    # Cached so the embedding model/client only initializes once per session
+    return llm_backend.get_embedder()
 
 
-def get_fresh_collection():
-    """A new in-memory collection per session -- clears when you restart the app."""
-    client = chromadb.Client()
+def get_collection():
+    """
+    Persistent collection stored on disk in the same 'chroma_db' folder that
+    ingest.py writes to (same collection name too), so:
+      - documents survive app restarts
+      - anything ingested via ingest.py shows up here too, and vice versa
+    """
+    client = chromadb.PersistentClient(path=config.DB_FOLDER)
     return client.get_or_create_collection(
-        name="policy_docs", embedding_function=get_embedder()
+        name=config.COLLECTION_NAME, embedding_function=get_embedder()
     )
+
+
+def clear_collection():
+    """Deletes all stored chunks for the active backend's collection."""
+    client = chromadb.PersistentClient(path=config.DB_FOLDER)
+    try:
+        client.delete_collection(name=config.COLLECTION_NAME)
+    except Exception:
+        pass  # collection may not exist yet -- fine
+    return get_collection()
 
 
 def ingest_uploaded_files(uploaded_files, collection):
@@ -181,25 +159,29 @@ def ask_agent(collection, question):
         return "No relevant documents found. Upload and process a PDF first."
 
     user_prompt = build_prompt(question, chunks)
-    response = ollama.chat(
-        model=OLLAMA_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-    )
-    return clean_answer(response["message"]["content"], chunks)
+    raw_answer = llm_backend.chat(SYSTEM_PROMPT, user_prompt)
+    return clean_answer(raw_answer, chunks)
 
 
 # ---------- Streamlit UI ----------
 st.set_page_config(page_title="Med-Context AI", page_icon="🩺")
 st.title("🩺 Med-Context AI — Policy Navigator")
-st.caption("Upload policy/protocol PDFs, then ask questions. Runs locally via Ollama -- no API key, no cloud cost.")
+st.caption("Upload policy/protocol PDFs, then ask questions.")
+
+if config.LLM_BACKEND == "gemini" and not config.GEMINI_API_KEY:
+    st.error(
+        "LLM_BACKEND is set to 'gemini' but GEMINI_API_KEY is missing. "
+        "Set it as an environment variable and restart the app."
+    )
+    st.stop()
+
+badge = "☁️ Gemini API" if config.LLM_BACKEND == "gemini" else "💻 Local (Ollama)"
+st.caption(f"Backend: {badge}")
 
 if "collection" not in st.session_state:
-    st.session_state.collection = get_fresh_collection()
+    st.session_state.collection = get_collection()
 if "doc_count" not in st.session_state:
-    st.session_state.doc_count = 0
+    st.session_state.doc_count = st.session_state.collection.count()
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -215,13 +197,14 @@ with st.sidebar:
         st.success(f"Processed. {n_chunks} chunks added (total: {st.session_state.doc_count}).")
 
     if st.session_state.doc_count > 0:
-        st.info(f"📚 {st.session_state.doc_count} chunks loaded and ready to query.")
+        st.info(f"📚 {st.session_state.doc_count} chunks loaded and ready to query "
+                f"(saved to disk -- persists across restarts).")
     else:
         st.warning("No documents processed yet.")
 
     st.divider()
     if st.button("Clear all documents"):
-        st.session_state.collection = get_fresh_collection()
+        st.session_state.collection = clear_collection()
         st.session_state.doc_count = 0
         st.session_state.messages = []
         st.rerun()

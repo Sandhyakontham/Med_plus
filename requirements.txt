@@ -1,4 +1,10 @@
-ollama
 chromadb
-sentence-transformers
 pypdf
+streamlit
+
+# Local mode (Ollama) -- only needed if LLM_BACKEND=local (the default)
+ollama
+sentence-transformers
+
+# Gemini mode -- only needed if LLM_BACKEND=gemini
+google-generativeai

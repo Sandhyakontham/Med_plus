@@ -3,18 +3,19 @@ ingest.py
 Reads PDFs from ./documents, splits them into chunks, embeds them,
 and stores them in a local ChromaDB collection.
 
-Run this ONCE (or whenever you add new documents):
+Uses whichever backend is set in config.py (local Ollama+MiniLM, or Gemini API).
+Run this ONCE per backend (or whenever you add new documents):
     python ingest.py
 """
 
 import os
 import chromadb
-from chromadb.utils import embedding_functions
 from pypdf import PdfReader
 
+import config
+import llm_backend
+
 DOCS_FOLDER = "documents"
-DB_FOLDER = "chroma_db"
-COLLECTION_NAME = "policy_docs"
 CHUNK_SIZE = 800        # characters per chunk (rough, simple splitting)
 CHUNK_OVERLAP = 150     # overlap so we don't cut a sentence in half
 
@@ -42,14 +43,12 @@ def chunk_text(text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
 
 
 def main():
-    # Free, local embedding model — no API key, no cost
-    embedder = embedding_functions.SentenceTransformerEmbeddingFunction(
-        model_name="all-MiniLM-L6-v2"
-    )
+    print(config.describe())
 
-    client = chromadb.PersistentClient(path=DB_FOLDER)
+    embedder = llm_backend.get_embedder()
+    client = chromadb.PersistentClient(path=config.DB_FOLDER)
     collection = client.get_or_create_collection(
-        name=COLLECTION_NAME, embedding_function=embedder
+        name=config.COLLECTION_NAME, embedding_function=embedder
     )
 
     if not os.path.isdir(DOCS_FOLDER):
@@ -77,7 +76,8 @@ def main():
         return
 
     collection.add(ids=ids, documents=texts, metadatas=metadatas)
-    print(f"Done. Stored {len(texts)} chunks from your documents into '{DB_FOLDER}'.")
+    print(f"Done. Stored {len(texts)} chunks into '{config.DB_FOLDER}' "
+          f"(collection: {config.COLLECTION_NAME}).")
 
 
 if __name__ == "__main__":
