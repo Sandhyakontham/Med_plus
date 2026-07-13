@@ -1,4 +1,4 @@
-# Med-Context AI (POC)
+[# Med-Context AI (POC)
 
 A RAG-based assistant that lets clinic staff ask natural-language questions
 against insurance policy manuals and clinical protocol PDFs, with every
@@ -104,3 +104,4 @@ Storage is persistent -- documents you ingest or upload stay in the local
   not found" error, check `config.py`'s comments for where to look.
 - Never commit real policy/clinical PDFs or the `chroma_db/` folder to a
   public repo -- see `.gitignore`, which excludes both by default.
+](https://github.com/Sandhyakontham/fin_audit)
